@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: agent-${{ github.ref }}
+  group: agent-${{ github.ref }}-${{ github.event_name == 'push' && 'public' || 'candidate' }}
   cancel-in-progress: false
 
 jobs:
@@ -54,15 +54,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the exact candidate from a local tap
+      - name: Install Agent through Homebrew
         run: |
           set -euo pipefail
           python3 scripts/update.py --apply "$TAG" "$SHA"
           ruby -c Formula/agent.rb
-          brew tap viasnake/tap "$GITHUB_WORKSPACE"
-          tap="$(brew --repository viasnake/tap)"
-          cp Formula/agent.rb "$tap/Formula/agent.rb"
-          brew install --formula --build-from-source viasnake/tap/agent
+          if [[ "$GITHUB_EVENT_NAME" != push ]] || ! git diff --quiet -- Formula/agent.rb; then
+            # A release candidate or a PR is not yet in the public tap.
+            brew tap viasnake/tap "$GITHUB_WORKSPACE"
+            cp Formula/agent.rb "$(brew --repository viasnake/tap)/Formula/agent.rb"
+          fi
+          brew install --formula viasnake/tap/agent
+          cmp Formula/agent.rb "$(brew --repository viasnake/tap)/Formula/agent.rb"
+      - name: Check CLI, app bundle and native architecture
+        run: |
+          set -euo pipefail
           brew test viasnake/tap/agent
           app="$(brew --prefix viasnake/tap/agent)/Agent.app"
           test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" = "${TAG#v}"
@@ -70,6 +76,12 @@ jobs:
           /usr/bin/lipo "$(command -v agent)" -verify_arch "$(uname -m)"
           agent --help
           agent status
+      - name: Launch Agent.app through macOS
+        run: |
+          set -euo pipefail
+          app="$(brew --prefix viasnake/tap/agent)/Agent.app"
+          open -n -g "$app"
+          swift tests/launch.swift "$app"
 
   publish:
     needs: [plan, install]
