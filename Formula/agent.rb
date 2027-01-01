@@ -2,8 +2,8 @@ class Agent < Formula
   desc "Desktop and CLI for a local Pi Durable agent in a Fedora VM"
   homepage "https://github.com/viasnake/agent"
   url "https://github.com/viasnake/agent.git",
-      tag:      "v0.5.0",
-      revision: "93cab88513e28607a7c89d00a792f5ca718facd0"
+      tag:      "v0.6.0",
+      revision: "c2224c854a3d2d29ffda525dc3bf067fd539af84"
 
   depends_on macos: :sequoia
 
