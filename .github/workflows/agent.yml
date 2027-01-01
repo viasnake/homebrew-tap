@@ -1,0 +1,101 @@
+name: Agent
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-26.04
+    outputs:
+      tag: ${{ steps.pin.outputs.tag }}
+      sha: ${{ steps.pin.outputs.sha }}
+      changed: ${{ steps.pin.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -v
+      - id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            python3 scripts/update.py --current --plan "$GITHUB_OUTPUT"
+          else
+            python3 scripts/update.py --plan "$GITHUB_OUTPUT"
+          fi
+
+  install:
+    needs: plan
+    if: github.event_name != 'schedule' || needs.plan.outputs.changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      TAG: ${{ needs.plan.outputs.tag }}
+      SHA: ${{ needs.plan.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the exact candidate from a local tap
+        run: |
+          set -euo pipefail
+          python3 scripts/update.py --apply "$TAG" "$SHA"
+          ruby -c Formula/agent.rb
+          brew tap viasnake/tap "$GITHUB_WORKSPACE"
+          tap="$(brew --repository viasnake/tap)"
+          cp Formula/agent.rb "$tap/Formula/agent.rb"
+          brew install --formula --build-from-source viasnake/tap/agent
+          brew test viasnake/tap/agent
+          app="$(brew --prefix viasnake/tap/agent)/Agent.app"
+          test "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" = "${TAG#v}"
+          /usr/bin/lipo "$app/Contents/MacOS/agent-gui" -verify_arch "$(uname -m)"
+          /usr/bin/lipo "$(command -v agent)" -verify_arch "$(uname -m)"
+          agent --help
+          agent status
+
+  publish:
+    needs: [plan, install]
+    if: >-
+      needs.plan.outputs.changed == 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    permissions:
+      contents: write
+    runs-on: ubuntu-26.04
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      SHA: ${{ needs.plan.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Recheck the release and publish only the tested pins
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/update.py --plan "$RUNNER_TEMP/latest"
+          grep -Fx "tag=$TAG" "$RUNNER_TEMP/latest"
+          grep -Fx "sha=$SHA" "$RUNNER_TEMP/latest"
+          python3 scripts/update.py --apply "$TAG" "$SHA"
+          git add -- Formula/agent.rb
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "chore: update agent to $TAG"
+          git push origin "HEAD:$GITHUB_REF"
